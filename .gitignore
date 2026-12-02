@@ -1,0 +1,34 @@
+# Swift Package Manager
+.build/
+.swiftpm/
+Packages/
+
+# Built App Bundles & Release Archives
+PasteFlow.app/
+*.app/
+*.dmg
+*.zip
+*.pkg
+*.dSYM/
+*.dSYM
+
+# Xcode & Editors
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+DerivedData/
+.vscode/
+.idea/
+
+# macOS System Files
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+
+# Logs & Local Data
+*.log
+*.tmp
+store.json
