@@ -588,30 +588,24 @@ struct DrawerView: View {
                                     quickIndex: idx < 9 ? idx + 1 : nil
                                 )
                                 .id(item.id)
-                                .transition(.asymmetric(
-                                    insertion: .scale(scale: 0.90).combined(with: .opacity),
-                                    removal: .scale(scale: 0.84).combined(with: .opacity)
-                                ))
                             }
                         }
                         .padding(.horizontal, 23)
                         .padding(.top, 6)
                         .padding(.bottom, 23)
-                        .animation(.spring(response: 0.28, dampingFraction: 0.84), value: visibleItems.map(\.id))
                     }
-                    .id(appState.activeBoard)
+                    .id("\(appState.activeBoard)-\(appState.stripResetTick)")
                     .transition(.asymmetric(
                         insertion: .move(edge: appState.boardTransitionDirection >= 0 ? .trailing : .leading).combined(with: .opacity),
                         removal: .move(edge: appState.boardTransitionDirection >= 0 ? .leading : .trailing).combined(with: .opacity)
                     ))
-                    .onChange(of: appState.focusedItemID) { _, newID in
-                        if let newID {
-                            if appState.isDrawerVisible {
-                                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-                                    proxy.scrollTo(newID, anchor: .center)
-                                }
-                            } else {
-                                proxy.scrollTo(newID, anchor: .center)
+                    .onChange(of: appState.scrollToItemID) { _, newID in
+                        guard let newID, appState.isDrawerVisible else { return }
+                        if newID == visibleItems.first?.id {
+                            appState.onResetHorizontalScroll?()
+                        } else {
+                            withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                                proxy.scrollTo(newID, anchor: nil)
                             }
                         }
                     }

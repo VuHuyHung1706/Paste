@@ -12,6 +12,7 @@ struct ClipboardCardView: View {
 
     @State private var isHovered: Bool = false
     @State private var isPressed: Bool = false
+    @State private var lastClickTime: Date = .distantPast
 
     // Exact pixel metrics measured directly from Paste.app 6.3.0 (1919x326)
     private static let cardWidth: CGFloat = 240
@@ -110,17 +111,27 @@ struct ClipboardCardView: View {
         .onHover { hovering in
             isHovered = hovering
         }
-        .onTapGesture(count: 2) {
-            appState.pasteItems([item])
-        }
+        // Unified single + double-click handler that never conflicts with .onDrag or SwiftUI state updates
         .simultaneousGesture(
             TapGesture(count: 1).onEnded {
-                let flags = NSEvent.modifierFlags
-                appState.selectItem(
-                    item,
-                    extending: flags.contains(.shift),
-                    toggling: flags.contains(.command)
-                )
+                let event = NSApp.currentEvent
+                let flags = event?.modifierFlags ?? NSEvent.modifierFlags
+                let now = Date()
+                let isMultiSelectMod = flags.contains(.command) || flags.contains(.shift)
+                let nativeDoubleClick = (event?.clickCount ?? 1) >= 2
+                let timedDoubleClick = now.timeIntervalSince(lastClickTime) <= NSEvent.doubleClickInterval
+
+                if !isMultiSelectMod && (nativeDoubleClick || timedDoubleClick) {
+                    lastClickTime = .distantPast
+                    appState.pasteItems([item], forcePlainText: flags.contains(.shift))
+                } else {
+                    lastClickTime = now
+                    appState.selectItem(
+                        item,
+                        extending: flags.contains(.shift),
+                        toggling: flags.contains(.command)
+                    )
+                }
             }
         )
         .onDrag {

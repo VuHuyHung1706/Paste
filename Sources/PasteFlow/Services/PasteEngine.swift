@@ -95,17 +95,19 @@ final class PasteEngine {
         guard Self.isAccessibilityTrusted(prompt: false) else { return }
 
         if let targetApp, !targetApp.isTerminated {
+            // Official macOS 14+ activation handoff from accessory panel back to target app
+            NSApp.yieldActivation(to: targetApp)
             targetApp.activate(options: [])
         }
 
-        // Wait briefly for target app activation and drawer dismissal before sending Cmd+V
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+        // Wait for drawer slideOut + orderOut (0.19s) and target app activation before posting Cmd+V
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
             Self.simulateCommandV()
         }
     }
 
     private static func simulateCommandV() {
-        let source = CGEventSource(stateID: .combinedSessionState)
+        let source = CGEventSource(stateID: .hidSystemState)
         let keyV: CGKeyCode = 9 // 'V'
         guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: keyV, keyDown: true),
               let keyUp = CGEvent(keyboardEventSource: source, virtualKey: keyV, keyDown: false) else {

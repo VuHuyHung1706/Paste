@@ -47,6 +47,11 @@ final class AppState: ObservableObject {
     // Selection (supports single & multi-select)
     @Published var selectedItemIDs: [UUID] = []
     @Published var focusedItemID: UUID? = nil
+    /// Only updated on keyboard arrow navigation or programmatic reset (NEVER on mouse click!),
+    /// so clicking a card on the left/right never shifts it out from under the cursor during a double-click.
+    @Published var scrollToItemID: UUID? = nil
+    /// Incremented offscreen after MRU reorder so LazyHStack starts with a 100% clean x=0 layout (zero overlap or clipped card #1).
+    @Published var stripResetTick: Int = 0
 
     // Mode toggles
     @Published var plainTextModeTemporary: Bool = false
@@ -94,6 +99,10 @@ final class AppState: ObservableObject {
     var onOpenSettingsWindow: (() -> Void)?
     var onItemCopiedFeedback: (() -> Void)?
     var onPauseStateChanged: ((Bool) -> Void)?
+    var onResetHorizontalScroll: (() -> Void)?
+
+    /// Pending MRU items to bump to #1 as soon as slideOut completes (or immediately if reopened early).
+    private var pendingBumpItems: [ClipboardItem] = []
 
     let monitor = ClipboardMonitor()
 
@@ -229,6 +238,7 @@ final class AppState: ObservableObject {
         if !isDrawerVisible && activeBoard == .history && searchQuery.isEmpty && selectedTypeFilter == nil && selectedAppFilter == nil {
             focusedItemID = insertedID
             selectedItemIDs = [insertedID]
+            onResetHorizontalScroll?()
         }
 
         pruneExpiredHistory(save: false)
@@ -248,8 +258,21 @@ final class AppState: ObservableObject {
         }
     }
 
+    func flushPendingBumpIfNeeded() {
+        guard !pendingBumpItems.isEmpty else { return }
+        let itemsToBump = pendingBumpItems
+        pendingBumpItems = []
+        if !pastingItemIDs.isEmpty { pastingItemIDs.removeAll() }
+        bumpItemsToTop(itemsToBump, animated: false)
+        stripResetTick += 1
+        onResetHorizontalScroll?()
+    }
+
     func showDrawer() {
         if !isDrawerVisible {
+            // If a paste just finished/was mid-slideOut, commit its MRU reorder & x=0 scroll BEFORE sliding in
+            flushPendingBumpIfNeeded()
+
             if let front = NSWorkspace.shared.frontmostApplication,
                front.bundleIdentifier != Bundle.main.bundleIdentifier {
                 previousApp = front
@@ -336,6 +359,7 @@ final class AppState: ObservableObject {
         }
         PasteEngine.shared.copyToPasteboard(items: [item], asPlainText: effectivePlainTextMode, monitor: monitor)
         SoundManager.shared.playPaste(enabled: settings.soundEffectsEnabled)
+        bumpItemsToTop([item], animated: false)
         PasteEngine.shared.triggerDirectPaste(targetApp: previousApp, settings: settings)
     }
 
@@ -363,6 +387,7 @@ final class AppState: ObservableObject {
         }
         PasteEngine.shared.copyToPasteboard(items: [item], asPlainText: effectivePlainTextMode, monitor: monitor)
         SoundManager.shared.playPaste(enabled: settings.soundEffectsEnabled)
+        bumpItemsToTop([item], animated: false)
         PasteEngine.shared.triggerDirectPaste(targetApp: previousApp, settings: settings)
     }
 
@@ -372,6 +397,35 @@ final class AppState: ObservableObject {
 
     // MARK: - Paste & Copy Actions
 
+    /// Moves recently used/pasted item(s) to the front (MRU order) and persists.
+    private func bumpItemsToTop(_ targetItems: [ClipboardItem], animated: Bool) {
+        guard !targetItems.isEmpty else { return }
+        let now = Date()
+        let mutate = {
+            // Iterate in reverse so the first selected item ends up at index 0 with the newest timestamp
+            for (offset, target) in targetItems.enumerated().reversed() {
+                if let idx = self.items.firstIndex(where: { $0.id == target.id }) {
+                    var moved = self.items.remove(at: idx)
+                    moved.updatedAt = now.addingTimeInterval(-Double(offset) * 0.001)
+                    self.items.insert(moved, at: 0)
+                }
+            }
+            if let first = targetItems.first {
+                self.focusedItemID = first.id
+                self.selectedItemIDs = [first.id]
+            }
+        }
+        if animated {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                mutate()
+            }
+            onResetHorizontalScroll?()
+        } else {
+            mutate()
+        }
+        persist()
+    }
+
     func pasteItems(_ targetItems: [ClipboardItem], forcePlainText: Bool = false, copyOnly: Bool = false) {
         guard !targetItems.isEmpty else { return }
         let usePlain = forcePlainText || effectivePlainTextMode
@@ -379,6 +433,7 @@ final class AppState: ObservableObject {
         SoundManager.shared.playPaste(enabled: settings.soundEffectsEnabled)
 
         if copyOnly {
+            bumpItemsToTop(targetItems, animated: true)
             showToast(usePlain ? "Copied as Plain Text" : "Copied to Clipboard")
             return
         }
@@ -388,6 +443,9 @@ final class AppState: ObservableObject {
         if needsAccessibilityHint {
             showToast("Copied — Enable Direct Paste in Settings")
         }
+        // Queue MRU bump to run cleanly right after slideOut orders the window out (zero overlap / zero jump!)
+        pendingBumpItems = targetItems
+
         // Tactile Paste.app pop-up card pulse right before sliding drawer down
         withAnimation(.spring(response: 0.16, dampingFraction: 0.7)) {
             pastingItemIDs = Set(targetItems.map(\.id))
@@ -465,6 +523,7 @@ final class AppState: ObservableObject {
         let nextItem = visible[nextIndex]
         focusedItemID = nextItem.id
         selectedItemIDs = [nextItem.id]
+        scrollToItemID = nextItem.id
     }
 
     func switchPinboard(delta: Int) {

@@ -131,6 +131,7 @@ final class OverlayPanel: NSPanel {
         layer.transform = CATransform3DMakeTranslation(0, startY, 0)
         CATransaction.commit()
 
+        self.ignoresMouseEvents = false
         self.alphaValue = 1.0
         if !self.isVisible {
             self.contentView?.layoutSubtreeIfNeeded()
@@ -172,6 +173,12 @@ final class OverlayPanel: NSPanel {
         animationGeneration += 1
         let gen = animationGeneration
         isShowing = false
+
+        // Immediately release key-window focus & mouse hit-testing so target app can receive Direct Paste Cmd+V right away!
+        self.ignoresMouseEvents = true
+        if self.isKeyWindow {
+            self.resignKey()
+        }
 
         guard let layer = shelfView.layer else {
             self.orderOut(nil)

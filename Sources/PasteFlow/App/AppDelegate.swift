@@ -239,7 +239,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.installOutsideClickMonitor()
             } else {
                 self.removeOutsideClickMonitor()
-                self.overlayPanel?.slideOut()
+                self.overlayPanel?.slideOut { [weak self] in
+                    self?.appState.flushPendingBumpIfNeeded()
+                }
+            }
+        }
+
+        appState.onResetHorizontalScroll = { [weak self] in
+            guard let self else { return }
+            DispatchQueue.main.async {
+                if let sv = Self.findHorizontalScrollView(in: self.overlayPanel?.contentView) {
+                    sv.contentView.scroll(to: .zero)
+                    sv.reflectScrolledClipView(sv.contentView)
+                }
             }
         }
 
