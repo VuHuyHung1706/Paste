@@ -112,20 +112,22 @@ struct DrawerView: View {
     // MARK: - Top Navigation Bar (Exact Paste 6.3.0: Centered Search + Clipboard + Pinboards + "+" | Far-Right "•••")
 
     private var topNavigationBar: some View {
-        ZStack {
-            // CENTER CLUSTER: Search + Clipboard + Pinboards + "+" (exact Paste 6.3.0 layout!)
-            HStack(spacing: 10) {
-                inlineSearchControl
-                pinboardTabsBar
-            }
-            .padding(.horizontal, 120)
+        GeometryReader { geo in
+            ZStack {
+                // CENTER CLUSTER: Search + Clipboard + Pinboards + "+" (centered when short, scrolls cleanly when many Pinboards!)
+                HStack(spacing: 10) {
+                    inlineSearchControl
+                    pinboardTabsBar(maxAvailableWidth: max(240, geo.size.width - (appState.isSearchExpanded ? 460 : 280)))
+                }
 
-            // FAR-RIGHT: Clean minimal status pills (only when active) + naked "•••" button
-            HStack(spacing: 8) {
-                Spacer()
-                rightUtilityControls
+                // FAR-RIGHT: Clean minimal status pills (only when active) + naked "•••" button
+                HStack(spacing: 8) {
+                    Spacer()
+                    rightUtilityControls
+                }
+                .padding(.horizontal, 22)
             }
-            .padding(.horizontal, 22)
+            .frame(width: geo.size.width, height: 57)
         }
         .frame(height: 57)
     }
@@ -323,79 +325,88 @@ struct DrawerView: View {
 
     // MARK: - Centered Gliding Pinboard Tabs (Exact Paste 6.3.0: inline rename, color popover, drag reorder & drop-to-pin!)
 
-    private var pinboardTabsBar: some View {
-        ScrollViewReader { tabProxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    clipboardTabPill
-                        .id("clipboard-tab")
+    private func pinboardTabsBar(maxAvailableWidth: CGFloat) -> some View {
+        let tabsContent = HStack(spacing: 4) {
+            clipboardTabPill
+                .id("clipboard-tab")
 
-                    ForEach(appState.pinboards) { board in
-                        PinboardTabPillView(
-                            board: board,
-                            isActive: appState.activeBoard == .pinboard(board.id),
-                            isEditing: appState.editingPinboardID == board.id,
-                            isDropTarget: hoveredDropBoardID == board.id,
-                            boardNamespace: boardNamespace
-                        )
-                        .id(board.id)
-                        .transition(.asymmetric(
-                            insertion: .scale(scale: 0.84).combined(with: .opacity),
-                            removal: .scale(scale: 0.70).combined(with: .opacity)
-                        ))
-                        .onDrag {
-                            appState.draggingCardIDs = []
-                            appState.draggingPinboardID = board.id
-                            return NSItemProvider(object: "board:\(board.id.uuidString)" as NSString)
-                        }
-                        .onDrop(of: [UTType.item], isTargeted: Binding(
-                            get: { hoveredDropBoardID == board.id },
-                            set: { targeted in
-                                withAnimation(.spring(response: 0.20, dampingFraction: 0.78)) {
-                                    hoveredDropBoardID = targeted ? board.id : (hoveredDropBoardID == board.id ? nil : hoveredDropBoardID)
-                                }
-                            }
-                        )) { providers in
-                            handleDropOnPinboard(providers: providers, boardID: board.id)
+            ForEach(appState.pinboards) { board in
+                let isEditingThis = (appState.editingPinboardID == board.id)
+                PinboardTabPillView(
+                    board: board,
+                    isActive: appState.activeBoard == .pinboard(board.id),
+                    isEditing: isEditingThis,
+                    isDropTarget: hoveredDropBoardID == board.id,
+                    boardNamespace: boardNamespace
+                )
+                .id(board.id)
+                .transition(.asymmetric(
+                    insertion: .scale(scale: 0.84).combined(with: .opacity),
+                    removal: .scale(scale: 0.70).combined(with: .opacity)
+                ))
+                .onDrag {
+                    guard !isEditingThis else { return NSItemProvider() }
+                    appState.draggingCardIDs = []
+                    appState.draggingPinboardID = board.id
+                    return NSItemProvider(object: "board:\(board.id.uuidString)" as NSString)
+                }
+                .onDrop(of: [UTType.item], isTargeted: Binding(
+                    get: { hoveredDropBoardID == board.id },
+                    set: { targeted in
+                        withAnimation(.spring(response: 0.20, dampingFraction: 0.78)) {
+                            hoveredDropBoardID = targeted ? board.id : (hoveredDropBoardID == board.id ? nil : hoveredDropBoardID)
                         }
                     }
+                )) { providers in
+                    handleDropOnPinboard(providers: providers, boardID: board.id)
+                }
+            }
 
-                    // Smart "+" button: click creates inline Pinboard, OR drop card(s) onto "+" to create & pin directly!
-                    Button {
-                        appState.createUntitledPinboardInline()
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 13.5, weight: isDropTargetedOnPlus ? .semibold : .regular))
-                            .foregroundColor(isDropTargetedOnPlus ? .white : .primary.opacity(0.65))
-                            .frame(width: 26, height: 26)
-                            .background(
-                                Circle()
-                                    .fill(isDropTargetedOnPlus ? Color.accentColor : Color.clear)
-                            )
-                            .scaleEffect(isDropTargetedOnPlus ? 1.16 : 1.0)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.leading, 4)
-                    .help("Create Pinboard (or drop an item here)")
-                    .onDrop(of: [UTType.item], isTargeted: Binding(
-                        get: { isDropTargetedOnPlus },
-                        set: { targeted in
-                            withAnimation(.spring(response: 0.20, dampingFraction: 0.78)) {
-                                isDropTargetedOnPlus = targeted
-                            }
-                        }
-                    )) { providers in
-                        handleDropOnPlus(providers: providers)
+            // Smart "+" button: click creates inline Pinboard, OR drop card(s) onto "+" to create & pin directly!
+            Button {
+                appState.createUntitledPinboardInline()
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 13.5, weight: isDropTargetedOnPlus ? .semibold : .regular))
+                    .foregroundColor(isDropTargetedOnPlus ? .white : .primary.opacity(0.65))
+                    .frame(width: 26, height: 26)
+                    .background(
+                        Circle()
+                            .fill(isDropTargetedOnPlus ? Color.accentColor : Color.clear)
+                    )
+                    .scaleEffect(isDropTargetedOnPlus ? 1.16 : 1.0)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, 4)
+            .help("Create Pinboard (or drop an item here)")
+            .onDrop(of: [UTType.item], isTargeted: Binding(
+                get: { isDropTargetedOnPlus },
+                set: { targeted in
+                    withAnimation(.spring(response: 0.20, dampingFraction: 0.78)) {
+                        isDropTargetedOnPlus = targeted
                     }
                 }
-                .padding(.horizontal, 2)
+            )) { providers in
+                handleDropOnPlus(providers: providers)
             }
-            .fixedSize(horizontal: true, vertical: false)
-            .onChange(of: appState.editingPinboardID) { _, newID in
-                if let newID {
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        tabProxy.scrollTo(newID, anchor: .center)
+        }
+        .padding(.horizontal, 2)
+
+        return ViewThatFits(in: .horizontal) {
+            tabsContent
+                .fixedSize(horizontal: true, vertical: false)
+
+            ScrollViewReader { tabProxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    tabsContent
+                }
+                .frame(maxWidth: maxAvailableWidth)
+                .onChange(of: appState.editingPinboardID) { _, newID in
+                    if let newID {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            tabProxy.scrollTo(newID, anchor: .center)
+                        }
                     }
                 }
             }
@@ -798,16 +809,16 @@ private struct PinboardTabPillView: View {
             isHovered = hovering
         }
         .onTapGesture(count: 2) {
+            guard !isEditing else { return }
             appState.selectBoard(.pinboard(board.id))
             draftName = board.name
             appState.editingPinboardID = board.id
         }
         .simultaneousGesture(
             TapGesture(count: 1).onEnded {
-                if !isEditing {
-                    appState.editingPinboardID = nil
-                    appState.selectBoard(.pinboard(board.id))
-                }
+                guard !isEditing else { return }
+                appState.editingPinboardID = nil
+                appState.selectBoard(.pinboard(board.id))
             }
         )
         // Exact Paste.app native NSMenu with embedded 8-dot color picker row on right-click!

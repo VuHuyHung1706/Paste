@@ -29,6 +29,7 @@ struct SettingsView: View {
     @State private var showResetShortcutsConfirm: Bool = false
     @State private var pendingRetentionReduction: HistoryRetention? = nil
     @State private var showHelpPopover: Bool = false
+    @State private var activeRecordingShortcutID: String? = nil
 
     private var contentBg: Color {
         colorScheme == .dark
@@ -533,7 +534,9 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 18) {
             SettingsGroupCard {
                 ShortcutRow(
+                    id: "activate",
                     label: "Activate PasteFlow",
+                    activeRecordingID: $activeRecordingShortcutID,
                     shortcut: Binding(
                         get: { appState.settings.activateShortcut },
                         set: { v in appState.updateSettings { $0.activateShortcut = v } }
@@ -545,7 +548,9 @@ struct SettingsView: View {
                 insetDivider
 
                 ShortcutRow(
+                    id: "stack",
                     label: "Activate Paste Stack",
+                    activeRecordingID: $activeRecordingShortcutID,
                     shortcut: Binding(
                         get: { appState.settings.pasteStackShortcut },
                         set: { v in appState.updateSettings { $0.pasteStackShortcut = v } }
@@ -557,7 +562,9 @@ struct SettingsView: View {
                 insetDivider
 
                 ShortcutRow(
+                    id: "plaintext",
                     label: "Plain Text mode",
+                    activeRecordingID: $activeRecordingShortcutID,
                     shortcut: Binding(
                         get: { appState.settings.plainTextShortcut },
                         set: { v in appState.updateSettings { $0.plainTextShortcut = v } }
@@ -569,7 +576,9 @@ struct SettingsView: View {
                 insetDivider
 
                 ShortcutRow(
+                    id: "nextboard",
                     label: "Show next Pinboard",
+                    activeRecordingID: $activeRecordingShortcutID,
                     shortcut: Binding(
                         get: { appState.settings.nextPinboardShortcut },
                         set: { v in appState.updateSettings { $0.nextPinboardShortcut = v } }
@@ -581,7 +590,9 @@ struct SettingsView: View {
                 insetDivider
 
                 ShortcutRow(
+                    id: "prevboard",
                     label: "Show previous Pinboard",
+                    activeRecordingID: $activeRecordingShortcutID,
                     shortcut: Binding(
                         get: { appState.settings.prevPinboardShortcut },
                         set: { v in appState.updateSettings { $0.prevPinboardShortcut = v } }
@@ -1028,10 +1039,15 @@ private struct HistoryRetentionSlider: View {
 // MARK: - Interactive Shortcut Recorder Row
 
 struct ShortcutRow: View {
+    let id: String
     let label: String
+    @Binding var activeRecordingID: String?
     @Binding var shortcut: ShortcutSpec
-    @State private var isRecording = false
     @State private var eventMonitor: Any? = nil
+
+    private var isRecording: Bool {
+        activeRecordingID == id
+    }
 
     var body: some View {
         HStack {
@@ -1058,13 +1074,19 @@ struct ShortcutRow: View {
             }
             .buttonStyle(.plain)
         }
+        .onChange(of: activeRecordingID) { _, newID in
+            if newID != id, eventMonitor != nil {
+                removeMonitorOnly()
+            }
+        }
         .onDisappear {
             stopRecording()
         }
     }
 
     private func startRecording() {
-        isRecording = true
+        activeRecordingID = id
+        removeMonitorOnly()
         eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             if event.keyCode == 53 {
                 stopRecording()
@@ -1081,7 +1103,13 @@ struct ShortcutRow: View {
     }
 
     private func stopRecording() {
-        isRecording = false
+        if activeRecordingID == id {
+            activeRecordingID = nil
+        }
+        removeMonitorOnly()
+    }
+
+    private func removeMonitorOnly() {
         if let mon = eventMonitor {
             NSEvent.removeMonitor(mon)
             eventMonitor = nil

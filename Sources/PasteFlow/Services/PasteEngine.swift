@@ -107,7 +107,8 @@ final class PasteEngine {
     }
 
     private static func simulateCommandV() {
-        let source = CGEventSource(stateID: .hidSystemState)
+        // Use .privateState so any lingering physical modifier (like Shift from ⇧↩) never corrupts Cmd+V
+        let source = CGEventSource(stateID: .privateState)
         let keyV: CGKeyCode = 9 // 'V'
         guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: keyV, keyDown: true),
               let keyUp = CGEvent(keyboardEventSource: source, virtualKey: keyV, keyDown: false) else {

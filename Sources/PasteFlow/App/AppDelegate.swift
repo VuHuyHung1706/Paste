@@ -16,9 +16,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var localFlagsMonitor: Any?
     private var localScrollMonitor: Any?
     private var localMouseMonitor: Any?
+    private var copyPulseGeneration: Int = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.accessory)
+        NSApp.setActivationPolicy(appState.settings.runInBackground ? .accessory : .regular)
 
         setupOverlayPanel()
         setupStatusBarItem()
@@ -30,6 +31,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             self?.appState.showDrawer()
         }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        appState.showDrawer()
+        return true
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -143,12 +149,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func animateStatusBarCopyPulse() {
         guard !appState.isPaused, statusItem?.button != nil else { return }
+        copyPulseGeneration += 1
+        let gen = copyPulseGeneration
         updateStatusIcon(symbol: "doc.on.clipboard.fill")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
-            self?.updateStatusIcon(symbol: "checkmark.circle.fill")
+            guard let self, self.copyPulseGeneration == gen, !self.appState.isPaused else { return }
+            self.updateStatusIcon(symbol: "checkmark.circle.fill")
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.42) { [weak self] in
-            guard let self else { return }
+            guard let self, self.copyPulseGeneration == gen else { return }
             self.updateStatusIcon(symbol: self.appState.isPaused ? "pause.circle" : "doc.on.clipboard")
         }
     }
@@ -271,6 +280,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         appState.onSettingsChanged = { [weak self] newSettings in
             guard let self else { return }
+            let desiredPolicy: NSApplication.ActivationPolicy = newSettings.runInBackground ? .accessory : .regular
+            if NSApp.activationPolicy() != desiredPolicy {
+                NSApp.setActivationPolicy(desiredPolicy)
+            }
             self.overlayPanel?.updateScreenSharingPrivacy(showDuringScreenSharing: newSettings.showDuringScreenSharing)
             self.pasteStackPanel?.sharingType = newSettings.showDuringScreenSharing ? .readOnly : .none
             self.setupStatusBarItem()
@@ -300,11 +313,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         HotkeyManager.shared.register(action: .togglePasteStack, spec: s.pasteStackShortcut) { [weak self] in
             self?.appState.togglePasteStack()
         }
-        HotkeyManager.shared.register(action: .togglePlainText, spec: s.plainTextShortcut) { [weak self] in
-            guard let self else { return }
-            self.appState.plainTextModeTemporary.toggle()
-            self.appState.showToast(self.appState.effectivePlainTextMode ? "Plain Text mode ON" : "Rich Paste mode ON")
-        }
+        // Unregister plainText as a global system-wide hotkey so it doesn't hijack ⇧⌘P in Chrome/VS Code/Figma;
+        // it is handled cleanly as an in-drawer shortcut below (matching Paste.app).
+        HotkeyManager.shared.unregister(action: .togglePlainText)
     }
 
     // MARK: - Outside Click Dismissal
@@ -429,6 +440,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             let keyCode = event.keyCode
 
+            let isEditingSearchText = (NSApp.keyWindow?.firstResponder is NSTextView)
+
             // Escape: clear search & collapse search bar first, then close drawer
             if keyCode == 53 {
                 if !self.appState.searchQuery.isEmpty || self.appState.selectedTypeFilter != nil || self.appState.selectedAppFilter != nil || self.appState.isSearchExpanded {
@@ -451,34 +464,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 return nil
             }
 
-            // Left / Right arrows
-            if keyCode == 123 && (self.appState.searchQuery.isEmpty || mods.contains(.command)) {
+            // Left / Right arrows (move card selection unless editing text cursor inside search field)
+            if keyCode == 123 && (!isEditingSearchText || mods.contains(.command)) {
                 self.appState.moveSelection(by: -1)
                 return nil
             }
-            if keyCode == 124 && (self.appState.searchQuery.isEmpty || mods.contains(.command)) {
+            if keyCode == 124 && (!isEditingSearchText || mods.contains(.command)) {
                 self.appState.moveSelection(by: 1)
                 return nil
             }
 
-            // Space: Quick Look preview when not typing in search
-            if keyCode == 49 && mods.isEmpty && self.appState.searchQuery.isEmpty && !self.appState.isSearchExpanded {
+            // Space: Quick Look preview whenever text field isn't focused
+            if keyCode == 49 && mods.isEmpty && !isEditingSearchText {
                 if let focused = self.appState.focusedItemID {
                     self.appState.activeSheet = .preview(focused)
                     return nil
                 }
             }
 
-            // Cmd+Delete or Delete when search is empty: delete selected items
-            if keyCode == 51 && (mods.contains(.command) || (self.appState.searchQuery.isEmpty && !self.appState.isSearchExpanded)) {
+            // Cmd+Delete or Delete whenever text field isn't focused: delete selected items
+            if keyCode == 51 && (mods.contains(.command) || !isEditingSearchText) {
                 if !self.appState.selectedItemIDs.isEmpty {
                     self.appState.deleteItems(self.appState.selectedItemIDs)
                     return nil
                 }
             }
 
-            // Customizable Pinboard switching shortcuts (defaults ⌘[ and ⌘])
+            // Customizable in-drawer shortcuts: Plain Text mode (default ⇧⌘P) & Pinboard switching (defaults ⌘[ / ⌘])
             let carbonMods = KeyCodeMapper.carbonModifiers(from: mods)
+            let plainSpec = self.appState.settings.plainTextShortcut
+            if UInt32(keyCode) == plainSpec.keyCode && carbonMods == plainSpec.modifiers {
+                self.appState.plainTextModeTemporary.toggle()
+                self.appState.showToast(self.appState.effectivePlainTextMode ? "Plain Text mode ON" : "Rich Paste mode ON")
+                return nil
+            }
             let prevSpec = self.appState.settings.prevPinboardShortcut
             if UInt32(keyCode) == prevSpec.keyCode && carbonMods == prevSpec.modifiers {
                 self.appState.switchPinboard(delta: -1)

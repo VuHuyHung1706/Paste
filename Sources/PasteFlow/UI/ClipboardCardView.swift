@@ -11,7 +11,6 @@ struct ClipboardCardView: View {
     let quickIndex: Int? // 1...9 for Cmd+1..Cmd+9 keycap pill
 
     @State private var isHovered: Bool = false
-    @State private var isPressed: Bool = false
     @State private var lastClickTime: Date = .distantPast
 
     // Exact pixel metrics measured directly from Paste.app 6.3.0 (1919x326)
@@ -99,13 +98,12 @@ struct ClipboardCardView: View {
             x: 0,
             y: isHovered ? 5 : 3
         )
-        .scaleEffect(isDeleting ? 0.68 : (isPasting ? 1.03 : (isPressed ? 0.99 : 1.0)))
+        .scaleEffect(isDeleting ? 0.68 : (isPasting ? 1.03 : 1.0))
         .opacity(isDeleting ? 0.0 : 1.0)
         .offset(y: isDeleting ? 10 : (isPasting ? -8 : (isHovered ? -2 : 0)))
         .animation(.easeIn(duration: 0.14), value: isDeleting)
         .animation(.spring(response: 0.18, dampingFraction: 0.84), value: isSelected)
         .animation(.spring(response: 0.18, dampingFraction: 0.80), value: isHovered)
-        .animation(.spring(response: 0.14, dampingFraction: 0.78), value: isPressed)
         .animation(.spring(response: 0.16, dampingFraction: 0.74), value: isPasting)
         .animation(.easeOut(duration: 0.12), value: appState.isCommandKeyHeld)
         .onHover { hovering in
@@ -119,7 +117,7 @@ struct ClipboardCardView: View {
                 let now = Date()
                 let isMultiSelectMod = flags.contains(.command) || flags.contains(.shift)
                 let nativeDoubleClick = (event?.clickCount ?? 1) >= 2
-                let timedDoubleClick = now.timeIntervalSince(lastClickTime) <= NSEvent.doubleClickInterval
+                let timedDoubleClick = now.timeIntervalSince(lastClickTime) <= min(NSEvent.doubleClickInterval, 0.35)
 
                 if !isMultiSelectMod && (nativeDoubleClick || timedDoubleClick) {
                     lastClickTime = .distantPast

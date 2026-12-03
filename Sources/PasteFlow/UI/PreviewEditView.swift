@@ -46,7 +46,18 @@ struct ItemPreviewSheet: View {
     let item: ClipboardItem
 
     private var headerHex: String {
-        if item.type == .color, let c = item.colorHex { return c }
+        if item.type == .color {
+            if let bundleID = item.sourceAppBundleID,
+               bundleID != "com.pasteflow.app",
+               let fresh = StorageManager.shared.appHeaderHex(for: bundleID) {
+                return fresh
+            }
+            return "#E75190"
+        }
+        if let bundleID = item.sourceAppBundleID,
+           let fresh = StorageManager.shared.appHeaderHex(for: bundleID) {
+            return fresh
+        }
         return item.headerColorHex ?? item.type.defaultAccentHex
     }
 
@@ -263,8 +274,9 @@ struct ItemPreviewSheet: View {
         let paths = item.filePaths ?? []
         return List(paths, id: \.self) { path in
             HStack(spacing: 10) {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: path))
+                Image(nsImage: StorageManager.shared.fileIcon(forPath: path))
                     .resizable()
+                    .interpolation(.high)
                     .frame(width: 28, height: 28)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(URL(fileURLWithPath: path).lastPathComponent)
@@ -465,6 +477,7 @@ struct CreateTextItemSheet: View {
     @EnvironmentObject var appState: AppState
     @State private var title: String = ""
     @State private var text: String = ""
+    @FocusState private var textFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -483,11 +496,17 @@ struct CreateTextItemSheet: View {
 
                 TextEditor(text: $text)
                     .font(.system(size: 13))
+                    .focused($textFocused)
                     .padding(6)
                     .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.12)))
             }
             .padding(14)
+            .onAppear {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    textFocused = true
+                }
+            }
 
             Divider()
 

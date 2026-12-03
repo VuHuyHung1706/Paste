@@ -88,12 +88,12 @@ final class ClipboardMonitor {
 
         let headerHex = StorageManager.shared.appHeaderHex(for: bundleID)
 
-        if let item = extractItem(from: pb, appName: appName, bundleID: bundleID, headerHex: headerHex) {
+        if let item = extractItem(from: pb, types: types, appName: appName, bundleID: bundleID, headerHex: headerHex) {
             onItemCaptured?(item)
         }
     }
 
-    private func extractItem(from pb: NSPasteboard, appName: String?, bundleID: String?, headerHex: String?) -> ClipboardItem? {
+    private func extractItem(from pb: NSPasteboard, types: Set<String>, appName: String?, bundleID: String?, headerHex: String?) -> ClipboardItem? {
         // 1. Files (file URLs)
         if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
            !urls.isEmpty {
@@ -111,13 +111,15 @@ final class ClipboardMonitor {
         }
 
         // 2. Images (PNG / TIFF / JPEG)
+        // Skip image extraction when rich text (RTF/RTFD) + text is present (e.g. Pages/Word/Excel/Notes copy text with an image preview)
         let hasText = pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        let hasRichText = types.contains(NSPasteboard.PasteboardType.rtf.rawValue) || types.contains(NSPasteboard.PasteboardType.rtfd.rawValue)
         let pngData = pb.data(forType: .png)
         let jpegData = pb.data(forType: NSPasteboard.PasteboardType("public.jpeg"))
         let tiffData = pb.data(forType: .tiff)
         let hasImageData = (pngData != nil || jpegData != nil || tiffData != nil)
 
-        if hasImageData && (!hasText || pngData != nil || jpegData != nil) {
+        if hasImageData && !hasRichText && (!hasText || pngData != nil || jpegData != nil) {
             let textVal = pb.string(forType: .string) ?? ""
             let looksLikeJustImageCopy = !hasText || textVal.count < 240
             if looksLikeJustImageCopy,

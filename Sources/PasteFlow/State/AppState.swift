@@ -278,6 +278,8 @@ final class AppState: ObservableObject {
                 previousApp = front
             }
             if !pastingItemIDs.isEmpty { pastingItemIDs.removeAll() }
+            draggingCardIDs = []
+            draggingPinboardID = nil
             let cmd = NSEvent.modifierFlags.contains(.command)
             if isCommandKeyHeld != cmd { isCommandKeyHeld = cmd }
             // Reset focus silently only if needed (avoid triggering competing animations during slide-in)
@@ -306,6 +308,8 @@ final class AppState: ObservableObject {
     func hideDrawer() {
         if isDrawerVisible {
             isDrawerVisible = false
+            draggingCardIDs = []
+            draggingPinboardID = nil
             // Only mutate @Published properties if they actually changed — avoids triggering a SwiftUI re-render during slideOut!
             if activeSheet != nil { activeSheet = nil }
             if editingPinboardID != nil { editingPinboardID = nil }
@@ -657,11 +661,25 @@ final class AppState: ObservableObject {
         items[idx].pinboardIDs.removeAll { $0 == pinboardID }
         // If item is neither in history nor in any pinboard, remove it cleanly
         if !items[idx].inHistory && items[idx].pinboardIDs.isEmpty {
-            let fileName = items[idx].imageFileName
-            items.remove(at: idx)
-            StorageManager.shared.deleteAssetIfUnused(fileName: fileName, remainingItems: items)
+            let removed = items.remove(at: idx)
+            cleanupUnusedAssets(for: [removed])
         }
         persist()
+    }
+
+    private func assetFileNames(in item: ClipboardItem) -> [String] {
+        var names: [String] = []
+        if let f = item.imageFileName { names.append(f) }
+        if let p = item.linkMetadata?.previewImageFileName { names.append(p) }
+        return names
+    }
+
+    private func cleanupUnusedAssets(for removedItems: [ClipboardItem]) {
+        for removed in removedItems {
+            for asset in assetFileNames(in: removed) {
+                StorageManager.shared.deleteAssetIfUnused(fileName: asset, remainingItems: items)
+            }
+        }
     }
 
     func deleteItems(_ ids: [UUID]) {
@@ -682,7 +700,7 @@ final class AppState: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.13) { [weak self] in
             guard let self else { return }
             let idSet = Set(freshIDs)
-            var removedAssets: [String] = []
+            var removedItems: [ClipboardItem] = []
 
             withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
                 switch boardSnapshot {
@@ -692,8 +710,7 @@ final class AppState: ObservableObject {
                             if self.items[i].isPinned {
                                 self.items[i].inHistory = false
                             } else {
-                                if let f = self.items[i].imageFileName { removedAssets.append(f) }
-                                self.items.remove(at: i)
+                                removedItems.append(self.items.remove(at: i))
                             }
                         }
                     }
@@ -702,8 +719,7 @@ final class AppState: ObservableObject {
                         if idSet.contains(self.items[i].id) {
                             self.items[i].pinboardIDs.removeAll { $0 == bid }
                             if !self.items[i].inHistory && self.items[i].pinboardIDs.isEmpty {
-                                if let f = self.items[i].imageFileName { removedAssets.append(f) }
-                                self.items.remove(at: i)
+                                removedItems.append(self.items.remove(at: i))
                             }
                         }
                     }
@@ -726,26 +742,21 @@ final class AppState: ObservableObject {
                 }
             }
 
-            for asset in removedAssets {
-                StorageManager.shared.deleteAssetIfUnused(fileName: asset, remainingItems: self.items)
-            }
+            self.cleanupUnusedAssets(for: removedItems)
             self.persist()
         }
     }
 
     func eraseHistory() {
-        var removedAssets: [String] = []
+        var removedItems: [ClipboardItem] = []
         for i in items.indices.reversed() {
             if items[i].isPinned {
                 items[i].inHistory = false
             } else {
-                if let f = items[i].imageFileName { removedAssets.append(f) }
-                items.remove(at: i)
+                removedItems.append(items.remove(at: i))
             }
         }
-        for asset in removedAssets {
-            StorageManager.shared.deleteAssetIfUnused(fileName: asset, remainingItems: items)
-        }
+        cleanupUnusedAssets(for: removedItems)
         let validIDs = Set(items.map(\.id))
         pasteStackItemIDs.removeAll { !validIDs.contains($0) }
         selectedItemIDs.removeAll()
@@ -763,24 +774,19 @@ final class AppState: ObservableObject {
     func pruneExpiredHistory(save: Bool = true) {
         guard let maxAge = settings.historyRetention.timeInterval else { return }
         let cutoff = Date().addingTimeInterval(-maxAge)
-        var removedAssets: [String] = []
-        var changed = false
+        var removedItems: [ClipboardItem] = []
 
         for i in items.indices.reversed() {
             if items[i].inHistory && items[i].updatedAt < cutoff {
-                changed = true
                 if items[i].isPinned {
                     items[i].inHistory = false
                 } else {
-                    if let f = items[i].imageFileName { removedAssets.append(f) }
-                    items.remove(at: i)
+                    removedItems.append(items.remove(at: i))
                 }
             }
         }
-        if changed {
-            for asset in removedAssets {
-                StorageManager.shared.deleteAssetIfUnused(fileName: asset, remainingItems: items)
-            }
+        if !removedItems.isEmpty {
+            cleanupUnusedAssets(for: removedItems)
             let validIDs = Set(items.map(\.id))
             pasteStackItemIDs.removeAll { !validIDs.contains($0) }
             if save { persist() }
@@ -883,15 +889,14 @@ final class AppState: ObservableObject {
         if pendingDeletePinboardID == id { pendingDeletePinboardID = nil }
 
         let oldIndex = pinboards.firstIndex(where: { $0.id == id })
-        var removedAssets: [String] = []
+        var removedItems: [ClipboardItem] = []
 
         withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
             pinboards.removeAll { $0.id == id }
             for i in items.indices.reversed() {
                 items[i].pinboardIDs.removeAll { $0 == id }
                 if !items[i].inHistory && items[i].pinboardIDs.isEmpty {
-                    if let f = items[i].imageFileName { removedAssets.append(f) }
-                    items.remove(at: i)
+                    removedItems.append(items.remove(at: i))
                 }
             }
             let validIDs = Set(items.map(\.id))
@@ -908,9 +913,7 @@ final class AppState: ObservableObject {
             ensureValidFocus()
         }
 
-        for asset in removedAssets {
-            StorageManager.shared.deleteAssetIfUnused(fileName: asset, remainingItems: items)
-        }
+        cleanupUnusedAssets(for: removedItems)
         persist()
     }
 
