@@ -63,10 +63,14 @@ final class PasteStackPanel: NSPanel {
         return image
     }
 
+    private var lastTargetHeight: CGFloat = 0
+
     /// Resizes the panel to the SwiftUI content height while keeping its top edge in place.
+    /// While on screen the change is animated, so the glass grows and shrinks together with the cards.
     func fitContentHeight(_ height: CGFloat) {
         let target = ceil(max(80, height))
-        guard abs(frame.height - target) > 0.5 else { return }
+        guard abs(lastTargetHeight - target) > 0.5 else { return }
+        lastTargetHeight = target
         var f = frame
         let top = f.maxY
         f.size.height = target
@@ -74,8 +78,19 @@ final class PasteStackPanel: NSPanel {
         if let visible = (screen ?? NSScreen.main)?.visibleFrame, f.minY < visible.minY + 8 {
             f.origin.y = visible.minY + 8
         }
-        setFrame(f, display: true)
-        invalidateShadow()
+        guard isVisible, alphaValue > 0.01 else {
+            setFrame(f, display: true)
+            invalidateShadow()
+            return
+        }
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.32
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1.0)
+            ctx.allowsImplicitAnimation = true
+            self.animator().setFrame(f, display: true)
+        }, completionHandler: { [weak self] in
+            self?.invalidateShadow()
+        })
     }
 
     private func positionOnActiveScreen() {
@@ -129,6 +144,13 @@ private struct StackListHeightKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
+/// Where a freshly dropped card starts its flight (the drop point, in the Stack's root space).
+private struct LandingInfo: Equatable {
+    var origin: CGPoint
+    var bounds: CGSize
+    var delay: Double
+}
+
 struct PasteStackView: View {
     @EnvironmentObject var appState: AppState
     @Environment(\.colorScheme) private var colorScheme
@@ -137,12 +159,23 @@ struct PasteStackView: View {
     var onHeightChange: ((CGFloat) -> Void)? = nil
 
     @State private var listContentHeight: CGFloat = 0
+    @State private var rootHeight: CGFloat = 0
     @State private var hoveredKey: String? = nil
     @State private var isDropTargeted: Bool = false
+    /// Ghost slot that opens where the dragged card(s) will land.
+    @State private var showDropSlot: Bool = false
+    /// Snapshot of the dragged items shown as ghosts (kept stable until the slot closes).
+    @State private var dropSlotItems: [ClipboardItem] = []
+    /// Rows that were just dropped and still have to fly from the drop point into place.
+    @State private var landing: [String: LandingInfo] = [:]
 
+    static let rootSpace = "PasteStackRoot"
     private static let maxListHeight: CGFloat = 460
-    private static let cardRadius: CGFloat = 18
-    private static let accessoryWidth: CGFloat = 50
+    private static let cardRadius: CGFloat = StackCardStyle.radius
+    private static let dropSlotID = "drop-slot"
+
+    /// Matches the system's "snappy but soft" feel used for layout changes in the Stack.
+    private static let layoutSpring = Animation.spring(duration: 0.34, bounce: 0.12)
 
     private struct Row: Identifiable {
         let key: String
@@ -164,19 +197,25 @@ struct PasteStackView: View {
         return appState.pasteStackOrder == .fifo ? result : result.reversed()
     }
 
-    // MARK: Palette
-
     private var isDark: Bool { colorScheme == .dark }
     private var cardColor: Color { isDark ? Color(white: 0.19) : .white }
-    private var cardTextColor: Color { isDark ? Color.white.opacity(0.92) : Color(red: 0.11, green: 0.11, blue: 0.12) }
-    private var accessoryStripColor: Color { isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.035) }
+
+    /// Drawer cards being dragged right now (in the order they will be added).
+    private var draggedItems: [ClipboardItem] {
+        appState.draggingCardIDs.compactMap { id in appState.items.first(where: { $0.id == id }) }
+    }
+
+    private var acceptsCurrentDrag: Bool {
+        !appState.draggingFromStack && !appState.draggingCardIDs.isEmpty
+    }
 
     var body: some View {
         let rows = self.rows
         VStack(spacing: 0) {
             header(count: rows.count)
-            if rows.isEmpty {
+            if rows.isEmpty && !showDropSlot {
                 emptyState
+                    .transition(.opacity)
             } else {
                 stackList(rows)
             }
@@ -190,38 +229,90 @@ struct PasteStackView: View {
             }
         )
         .onPreferenceChange(StackPanelHeightKey.self) { h in
-            if h > 0 { onHeightChange?(h) }
+            guard h > 0 else { return }
+            rootHeight = h
+            onHeightChange?(h)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .overlay(
-            // Hairline edge matching the panel's rounded mask; turns into an accent ring while a card hovers over the Stack
+            // Hairline edge matching the panel's rounded mask; gains a soft accent ring while a card hovers over the Stack
             RoundedRectangle(cornerRadius: 26, style: .circular)
-                .fill(Color.accentColor.opacity(isDropTargeted ? 0.10 : 0))
+                .fill(Color.accentColor.opacity(showDropSlot ? 0.06 : 0))
                 .overlay(
                     RoundedRectangle(cornerRadius: 26, style: .circular)
                         .strokeBorder(
-                            isDropTargeted ? Color.accentColor : Color.white.opacity(isDark ? 0.14 : 0.45),
-                            lineWidth: isDropTargeted ? 2.5 : 1
+                            showDropSlot ? Color.accentColor.opacity(0.85) : Color.white.opacity(isDark ? 0.14 : 0.45),
+                            lineWidth: showDropSlot ? 2 : 1
                         )
                 )
                 .allowsHitTesting(false)
         )
-        .animation(.easeOut(duration: 0.15), value: isDropTargeted)
-        .onDrop(of: [UTType.item], isTargeted: $isDropTargeted) { providers in
-            handleDrop(providers)
+        .coordinateSpace(name: Self.rootSpace)
+        .onDrop(of: [UTType.item], isTargeted: $isDropTargeted) { providers, location in
+            handleDrop(providers, at: location)
+        }
+        .onChange(of: isDropTargeted) { _, targeted in
+            updateDropSlot(targeted: targeted)
+        }
+    }
+
+    // MARK: Drop
+
+    private func updateDropSlot(targeted: Bool) {
+        if targeted {
+            guard acceptsCurrentDrag else { return }
+            dropSlotItems = draggedItems
+            guard !dropSlotItems.isEmpty else { return }
+            withAnimation(Self.layoutSpring) { showDropSlot = true }
+        } else {
+            // Short grace period: when the card is actually dropped, handleDrop swaps the ghost slot
+            // for the real card in place instead of collapsing and re-opening the gap.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                guard !isDropTargeted, showDropSlot else { return }
+                withAnimation(.spring(duration: 0.3, bounce: 0)) { showDropSlot = false }
+            }
         }
     }
 
     /// Accepts cards dragged from the ⇧⌘V drawer and appends them to the Stack.
-    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+    private func handleDrop(_ providers: [NSItemProvider], at location: CGPoint) -> Bool {
         // Never re-add an item that is being dragged out of the Stack itself
         if appState.draggingFromStack || ItemDragProvider.isFrom(.stackItem, providers) { return false }
         let ids = appState.draggingCardIDs
         guard !ids.isEmpty else { return false }
         // The marker proves the drag came from a drawer card; without it, only trust the IDs while the drawer is open.
         guard ItemDragProvider.isFrom(.drawerCard, providers) || appState.isDrawerVisible else { return false }
-        appState.draggingCardIDs = []
+
+        // Predict the row keys the new items will get, so their landing state exists before they are inserted
+        // (SwiftUI may re-render synchronously in between the state changes below).
+        var counts: [UUID: Int] = [:]
+        for id in appState.pasteStackItemIDs { counts[id, default: 0] += 1 }
+        let validIDs = ids.filter { id in appState.items.contains(where: { $0.id == id }) }
+        var newKeys: [String] = []
+        for id in validIDs {
+            let n = counts[id, default: 0]
+            counts[id] = n + 1
+            newKeys.append("\(id.uuidString)-\(n)")
+        }
+        if appState.pasteStackOrder == .lifo { newKeys.reverse() }
+
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        let bounds = CGSize(width: PasteStackPanel.panelWidth, height: max(rootHeight, 1))
+        withTransaction(instant) {
+            for (i, key) in newKeys.enumerated() {
+                landing[key] = LandingInfo(origin: location, bounds: bounds, delay: Double(i) * 0.045)
+            }
+        }
+
         appState.addToPasteStack(ids: ids)
+        // The real card(s) now sit exactly where the ghost slot was: swap without animation so nothing jumps.
+        withTransaction(instant) { showDropSlot = false }
+        appState.draggingCardIDs = []
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+            for key in newKeys { landing[key] = nil }
+        }
         return true
     }
 
@@ -248,7 +339,7 @@ struct PasteStackView: View {
 
             Menu {
                 Button("Paste Next") {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                    withAnimation(Self.layoutSpring) {
                         appState.pasteNextFromStack()
                     }
                 }
@@ -266,7 +357,7 @@ struct PasteStackView: View {
                 Divider()
 
                 Button("Clear Stack", role: .destructive) {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                    withAnimation(Self.layoutSpring) {
                         appState.clearPasteStack()
                     }
                 }
@@ -368,32 +459,77 @@ struct PasteStackView: View {
         let estimated = CGFloat(rows.count) * 66 + 16
         let measured = listContentHeight > 0 ? listContentHeight : estimated
         let needsScroll = measured > Self.maxListHeight
+        let isFIFO = appState.pasteStackOrder == .fifo
 
-        return ScrollView(.vertical, showsIndicators: needsScroll) {
-            VStack(spacing: 10) {
-                ForEach(Array(rows.enumerated()), id: \.element.id) { displayIdx, row in
-                    stackCard(row, displayIndex: displayIdx, total: rows.count)
-                        .transition(.asymmetric(
-                            insertion: .move(edge: .top).combined(with: .opacity),
-                            removal: .scale(scale: 0.9).combined(with: .opacity)
-                        ))
+        return ScrollViewReader { proxy in
+            ScrollView(.vertical, showsIndicators: needsScroll) {
+                VStack(spacing: 10) {
+                    if showDropSlot && !isFIFO { dropSlot(isFIFO: isFIFO) }
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { displayIdx, row in
+                        let info = landing[row.key]
+                        stackCard(row, displayIndex: displayIdx, total: rows.count)
+                            .modifier(LandingEffect(info: info))
+                            .zIndex(info != nil ? 1 : 0)
+                            .transition(.asymmetric(
+                                insertion: info != nil ? .identity : .move(edge: .top).combined(with: .opacity),
+                                removal: .scale(scale: 0.92).combined(with: .opacity)
+                            ))
+                    }
+                    if showDropSlot && isFIFO { dropSlot(isFIFO: isFIFO) }
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 2)
+                .padding(.bottom, 14)
+                .background(
+                    GeometryReader { geo in
+                        Color.clear.preference(key: StackListHeightKey.self, value: geo.size.height)
+                    }
+                )
+            }
+            .scrollDisabled(!needsScroll)
+            // Let a landing card fly in from outside the list (header / footer) without being clipped.
+            .scrollClipDisabled(!needsScroll)
+            .frame(height: min(measured, Self.maxListHeight))
+            .onPreferenceChange(StackListHeightKey.self) { h in
+                guard abs(h - listContentHeight) > 0.5 else { return }
+                if listContentHeight > 0 {
+                    withAnimation(Self.layoutSpring) { listContentHeight = h }
+                } else {
+                    listContentHeight = h
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 2)
-            .padding(.bottom, 14)
-            .background(
-                GeometryReader { geo in
-                    Color.clear.preference(key: StackListHeightKey.self, value: geo.size.height)
+            .onChange(of: showDropSlot) { _, shown in
+                guard shown, needsScroll else { return }
+                withAnimation(Self.layoutSpring) {
+                    proxy.scrollTo(Self.dropSlotID, anchor: isFIFO ? .bottom : .top)
                 }
-            )
+            }
         }
-        .scrollDisabled(!needsScroll)
-        .frame(height: min(measured, Self.maxListHeight))
-        .onPreferenceChange(StackListHeightKey.self) { h in
-            if abs(h - listContentHeight) > 0.5 { listContentHeight = h }
+        .animation(Self.layoutSpring, value: appState.pasteStackItemIDs)
+    }
+
+    /// Ghost outline(s) of the dragged card(s), sized exactly like the cards they become.
+    private func dropSlot(isFIFO: Bool) -> some View {
+        let ghosts = isFIFO ? dropSlotItems : dropSlotItems.reversed()
+        let shape = RoundedRectangle(cornerRadius: Self.cardRadius, style: .continuous)
+        return VStack(spacing: 10) {
+            ForEach(ghosts) { item in
+                StackCardFace(item: item, isDark: isDark)
+                    .hidden()
+                    .background(shape.fill(Color.accentColor.opacity(isDark ? 0.16 : 0.10)))
+                    .overlay(
+                        shape.strokeBorder(
+                            Color.accentColor.opacity(0.55),
+                            style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])
+                        )
+                    )
+            }
         }
-        .animation(.spring(response: 0.28, dampingFraction: 0.84), value: appState.pasteStackItemIDs)
+        .id(Self.dropSlotID)
+        .transition(.asymmetric(
+            insertion: .scale(scale: 0.96, anchor: isFIFO ? .top : .bottom).combined(with: .opacity),
+            removal: .opacity
+        ))
     }
 
     // MARK: Card
@@ -401,32 +537,12 @@ struct PasteStackView: View {
     private func stackCard(_ row: Row, displayIndex: Int, total: Int) -> some View {
         let item = row.item
         let hovered = hoveredKey == row.key
-        let accessory = hasAccessory(item)
 
-        return Text(primaryLine(for: item))
-            .font(.system(size: 14.5))
-            .foregroundColor(cardTextColor)
-            .lineLimit(2)
-            .multilineTextAlignment(.leading)
-            .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
-            .padding(.leading, 16)
-            .padding(.trailing, accessory ? Self.accessoryWidth + 12 : 16)
-            .padding(.vertical, 14)
-            .background(cardColor)
-            .overlay(alignment: .trailing) {
-                if accessory {
-                    accessoryView(for: item)
-                        .frame(width: Self.accessoryWidth)
-                        .frame(maxHeight: .infinity)
-                        .background(accessoryStripColor)
-                        .clipped()
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: Self.cardRadius, style: .continuous))
+        return StackCardFace(item: item, isDark: isDark)
             .overlay(alignment: .topLeading) {
                 if hovered {
                     Button {
-                        withAnimation(.spring(response: 0.25, dampingFraction: 0.82)) {
+                        withAnimation(Self.layoutSpring) {
                             appState.removeFromPasteStack(at: row.realIndex)
                         }
                     } label: {
@@ -454,7 +570,7 @@ struct PasteStackView: View {
                 }
             }
             .onTapGesture(count: 2) {
-                withAnimation(.spring(response: 0.25, dampingFraction: 0.82)) {
+                withAnimation(Self.layoutSpring) {
                     appState.pasteSpecificFromStack(at: row.realIndex)
                 }
             }
@@ -476,7 +592,7 @@ struct PasteStackView: View {
                     .disabled(displayIndex == total - 1)
                 Divider()
                 Button("Remove from Stack", role: .destructive) {
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.82)) {
+                    withAnimation(Self.layoutSpring) {
                         appState.removeFromPasteStack(at: row.realIndex)
                     }
                 }
@@ -489,107 +605,67 @@ struct PasteStackView: View {
     /// Moves a row up/down visually, translating to the underlying array direction for FIFO / LIFO.
     private func move(_ row: Row, displayDelta: Int) {
         let delta = appState.pasteStackOrder == .fifo ? displayDelta : -displayDelta
-        appState.movePasteStackItem(from: row.realIndex, by: delta)
-    }
-
-    // MARK: Card Content
-
-    private func primaryLine(for item: ClipboardItem) -> String {
-        if let custom = item.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
-            return custom
-        }
-        switch item.type {
-        case .link:
-            return Self.displayURL(item.text ?? "")
-        case .text:
-            return (item.text ?? "")
-                .components(separatedBy: .whitespacesAndNewlines)
-                .filter { !$0.isEmpty }
-                .joined(separator: " ")
-        case .color:
-            return (item.colorHex ?? item.text ?? "Color").uppercased()
-        case .image:
-            return "Image · \(item.footerSummary)"
-        case .file:
-            return item.text ?? "File"
+        withAnimation(Self.layoutSpring) {
+            appState.movePasteStackItem(from: row.realIndex, by: delta)
         }
     }
+}
 
-    /// "https://www.example.com/path/" -> "example.com/path"
-    private static func displayURL(_ raw: String) -> String {
-        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        for prefix in ["https://", "http://"] where s.lowercased().hasPrefix(prefix) {
-            s = String(s.dropFirst(prefix.count))
-        }
-        if s.lowercased().hasPrefix("www.") { s = String(s.dropFirst(4)) }
-        while s.hasSuffix("/") { s.removeLast() }
-        return s
+// MARK: - Landing Animation
+
+/// A just-dropped card starts exactly where the drag image was released (same face, same size),
+/// slightly lifted, then springs down into its slot in the list.
+private struct LandingEffect: ViewModifier {
+    let info: LandingInfo?
+
+    @State private var offset: CGSize = .zero
+    @State private var scale: CGFloat = 1
+    @State private var lifted = false
+    @State private var waiting: Bool
+
+    init(info: LandingInfo?) {
+        self.info = info
+        _waiting = State(initialValue: info != nil)
     }
 
-    private func hasAccessory(_ item: ClipboardItem) -> Bool {
-        switch item.type {
-        case .text: return false
-        case .link, .image, .file, .color: return true
-        }
+    func body(content: Content) -> some View {
+        content
+            .background(
+                GeometryReader { geo in
+                    Color.clear.onAppear {
+                        launch(from: geo.frame(in: .named(PasteStackView.rootSpace)))
+                    }
+                }
+            )
+            .shadow(color: .black.opacity(lifted ? 0.22 : 0), radius: lifted ? 16 : 0, y: lifted ? 9 : 0)
+            .scaleEffect(scale)
+            .offset(offset)
+            .opacity(waiting ? 0 : 1)
     }
 
-    @ViewBuilder
-    private func accessoryView(for item: ClipboardItem) -> some View {
-        switch item.type {
-        case .link:
-            linkBadge(for: item)
-        case .image:
-            if let fn = item.imageFileName, let thumb = StorageManager.shared.loadThumbnail(fileName: fn) {
-                Image(nsImage: thumb)
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fill)
-            } else {
-                Image(systemName: "photo")
-                    .font(.system(size: 15))
-                    .foregroundColor(.secondary)
+    private func launch(from frame: CGRect) {
+        guard let info, waiting else { return }
+        // Start centered on the drop point, kept fully inside the panel so it is never clipped.
+        let halfW = frame.width / 2, halfH = frame.height / 2
+        let cx = min(max(info.origin.x, halfW + 4), info.bounds.width - halfW - 4)
+        let cy = min(max(info.origin.y, halfH + 4), max(halfH + 4, info.bounds.height - halfH - 4))
+
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        withTransaction(instant) {
+            offset = CGSize(width: cx - frame.midX, height: cy - frame.midY)
+            scale = 1.035
+            lifted = true
+            waiting = false
+        }
+        // Next runloop turn so the start pose is committed before the spring begins.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.01 + info.delay) {
+            withAnimation(.spring(duration: 0.52, bounce: 0.2)) {
+                offset = .zero
+                scale = 1
+                lifted = false
             }
-        case .file:
-            if let first = item.filePaths?.first {
-                Image(nsImage: StorageManager.shared.fileIcon(forPath: first))
-                    .resizable()
-                    .interpolation(.high)
-                    .frame(width: 26, height: 26)
-            }
-        case .color:
-            ColorParser.swiftUIColor(fromHex: item.colorHex ?? "#000000")
-        case .text:
-            EmptyView()
         }
-    }
-
-    /// Small square monogram tile for the link's site (stable color per host).
-    private func linkBadge(for item: ClipboardItem) -> some View {
-        let host = item.linkMetadata?.host
-            ?? URL(string: item.text ?? "")?.host
-            ?? "?"
-        let cleanHost = host.lowercased().hasPrefix("www.") ? String(host.dropFirst(4)) : host
-        // Use the site's main domain label (staging.bloom-plantshop.com -> "B"), not the subdomain.
-        let labels = cleanHost.split(separator: ".")
-        let siteLabel = labels.count >= 2 ? labels[labels.count - 2] : Substring(cleanHost)
-        let letter = siteLabel.first.map { String($0).uppercased() } ?? "?"
-        let palette: [Color] = [
-            Color(red: 0.16, green: 0.42, blue: 0.27),
-            Color(red: 0.20, green: 0.40, blue: 0.75),
-            Color(red: 0.60, green: 0.30, blue: 0.70),
-            Color(red: 0.85, green: 0.42, blue: 0.16),
-            Color(red: 0.78, green: 0.22, blue: 0.30),
-            Color(red: 0.13, green: 0.55, blue: 0.60),
-            Color(red: 0.35, green: 0.35, blue: 0.40)
-        ]
-        let hash = cleanHost.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0x7fffffff }
-        let tint = palette[hash % palette.count]
-
-        return Text(letter)
-            .font(.system(size: 11, weight: .bold, design: .rounded))
-            .foregroundColor(.white)
-            .frame(width: 20, height: 20)
-            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(tint))
     }
 }
 
