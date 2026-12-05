@@ -5,6 +5,8 @@ enum HotkeyAction: UInt32 {
     case activateDrawer = 1
     case togglePasteStack = 2
     case togglePlainText = 3
+    /// Plain ⌘V, only registered while the Paste Stack is open and has items
+    case stackPaste = 4
 }
 
 /// Manages system-wide Carbon global hotkeys cleanly without needing Input Monitoring permission.

@@ -339,7 +339,30 @@ final class AppState: ObservableObject {
 
     func togglePasteStack() {
         isPasteStackActive.toggle()
+        if isPasteStackActive { refreshAccessibilityStatus() }
         onPasteStackVisibilityChanged?(isPasteStackActive)
+    }
+
+    /// Used by the ⌘V shortcut while the Stack is open: takes the next item off the Stack
+    /// (respecting FIFO / LIFO) and puts it on the clipboard. Returns false if the Stack was empty.
+    @discardableResult
+    func preparePasteNextFromStack() -> Bool {
+        while !pasteStackItemIDs.isEmpty {
+            let targetID = pasteStackOrder == .fifo ? pasteStackItemIDs[0] : pasteStackItemIDs[pasteStackItemIDs.count - 1]
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                if pasteStackOrder == .fifo {
+                    _ = pasteStackItemIDs.removeFirst()
+                } else {
+                    _ = pasteStackItemIDs.removeLast()
+                }
+            }
+            guard let item = items.first(where: { $0.id == targetID }) else { continue }
+            PasteEngine.shared.copyToPasteboard(items: [item], asPlainText: effectivePlainTextMode, monitor: monitor)
+            SoundManager.shared.playPaste(enabled: settings.soundEffectsEnabled)
+            bumpItemsToTop([item], animated: false)
+            return true
+        }
+        return false
     }
 
     func addToPasteStack(_ item: ClipboardItem) {
@@ -600,9 +623,15 @@ final class AppState: ObservableObject {
 
     func updateItemText(id: UUID, newText: String, newTitle: String?, rtfData: Data? = nil) {
         guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
+        let textChanged = items[idx].text != newText
         items[idx].text = newText
         items[idx].rtfData = rtfData
         items[idx].htmlString = nil
+        if textChanged {
+            // Same fingerprint formula as ClipboardMonitor: copying the ORIGINAL text again now creates
+            // a fresh item instead of merging into (and pasting) this edited one.
+            items[idx].contentHash = StorageManager.shared.sha256("text:" + newText)
+        }
         if let t = newTitle?.trimmingCharacters(in: .whitespacesAndNewlines) {
             items[idx].customTitle = t.isEmpty ? nil : t
         }

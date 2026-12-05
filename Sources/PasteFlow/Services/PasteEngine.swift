@@ -102,11 +102,12 @@ final class PasteEngine {
 
         // Wait for drawer slideOut + orderOut (0.19s) and target app activation before posting Cmd+V
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
-            Self.simulateCommandV()
+            Self.postCommandV()
         }
     }
 
-    private static func simulateCommandV() {
+    /// Posts a synthetic ⌘V to whatever app or field currently has keyboard focus.
+    static func postCommandV() {
         // Use .privateState so any lingering physical modifier (like Shift from ⇧↩) never corrupts Cmd+V
         let source = CGEventSource(stateID: .privateState)
         let keyV: CGKeyCode = 9 // 'V'

@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import Combine
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -16,16 +17,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var localFlagsMonitor: Any?
     private var localScrollMonitor: Any?
     private var localMouseMonitor: Any?
+    private var localEditKeyMonitor: Any?
     private var copyPulseGeneration: Int = 0
+    private var stackPasteHotkeyRegistered = false
+    private var stackObservers = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(appState.settings.runInBackground ? .accessory : .regular)
 
+        setupMainMenu()
         setupOverlayPanel()
         setupStatusBarItem()
         wireCallbacks()
         registerHotkeys()
         installLocalMonitors()
+        observePasteStackShortcut()
 
         // Show drawer briefly on launch so the user sees PasteFlow immediately
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
@@ -42,6 +48,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         HotkeyManager.shared.unregisterAll()
         appState.monitor.stop()
         appState.persist()
+        // Saves run on a background queue; make sure the last one hits disk before the process exits.
+        StorageManager.shared.flushPendingSaves()
+    }
+
+    // MARK: - Main Menu & Text Editing Shortcuts
+
+    /// Standard app + Edit menus. Shown only when "Run in background" is off, but they also give
+    /// the Settings window the usual ⌘X / ⌘C / ⌘V / ⌘A / ⌘Z behaviour.
+    private func setupMainMenu() {
+        let main = NSMenu()
+
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu(title: "PasteFlow")
+        let settings = NSMenuItem(title: "Settings…", action: #selector(menuOpenSettings), keyEquivalent: ",")
+        settings.target = self
+        appMenu.addItem(settings)
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Quit PasteFlow", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+        main.addItem(appItem)
+
+        let editItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+        main.addItem(editItem)
+
+        NSApp.mainMenu = main
+    }
+
+    /// The drawer is a non-activating panel, so the main menu never sees its key events.
+    /// Route the standard editing shortcuts straight to whichever text field has focus
+    /// (search box, New Text Item, Edit, Rename, Pinboard rename, Settings…).
+    private static func editingAction(for event: NSEvent) -> Selector? {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function])
+        guard let key = event.charactersIgnoringModifiers?.lowercased() else { return nil }
+        if mods == [.command, .shift], key == "z" { return Selector(("redo:")) }
+        guard mods == .command else { return nil }
+        switch key {
+        case "x": return #selector(NSText.cut(_:))
+        case "c": return #selector(NSText.copy(_:))
+        case "v": return #selector(NSText.paste(_:))
+        case "a": return #selector(NSText.selectAll(_:))
+        case "z": return Selector(("undo:"))
+        default: return nil
+        }
     }
 
     // MARK: - Panels & Windows
@@ -326,6 +385,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         HotkeyManager.shared.unregister(action: .togglePlainText)
     }
 
+    // MARK: - Paste Stack ⌘V (sequential paste)
+
+    /// While the Stack is open, has items and Accessibility is granted, plain ⌘V in any app
+    /// pastes the next Stack item. Otherwise ⌘V is left completely alone.
+    private func observePasteStackShortcut() {
+        Publishers.CombineLatest3(appState.$isPasteStackActive, appState.$pasteStackItemIDs, appState.$isAccessibilityTrusted)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] active, ids, trusted in
+                self?.updateStackPasteHotkey(active: active, hasItems: !ids.isEmpty, trusted: trusted)
+            }
+            .store(in: &stackObservers)
+    }
+
+    private func updateStackPasteHotkey(active: Bool, hasItems: Bool, trusted: Bool) {
+        let wanted = active && hasItems && trusted
+        guard wanted != stackPasteHotkeyRegistered else { return }
+        if wanted {
+            HotkeyManager.shared.register(action: .stackPaste, spec: ShortcutSpec(keyCode: 9, modifiers: 0x0100)) { [weak self] in
+                self?.handleStackCommandV()
+            }
+        } else {
+            HotkeyManager.shared.unregister(action: .stackPaste)
+        }
+        stackPasteHotkeyRegistered = wanted
+    }
+
+    private func handleStackCommandV() {
+        // Inside PasteFlow's own drawer, ⌘V keeps its normal meaning (e.g. pasting into the search box).
+        if !appState.isDrawerVisible {
+            appState.preparePasteNextFromStack()
+        }
+        // Step our shortcut out of the way, send a real ⌘V to the focused app, then re-arm.
+        HotkeyManager.shared.unregister(action: .stackPaste)
+        stackPasteHotkeyRegistered = false
+        PasteEngine.postCommandV()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self else { return }
+            self.updateStackPasteHotkey(
+                active: self.appState.isPasteStackActive,
+                hasItems: !self.appState.pasteStackItemIDs.isEmpty,
+                trusted: self.appState.isAccessibilityTrusted
+            )
+        }
+    }
+
     // MARK: - Outside Click Dismissal
 
     private func installOutsideClickMonitor() {
@@ -365,6 +469,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Local Event Monitors (Keyboard Navigation, Command-Key Overlay, Smooth Horizontal Scroll Wheel)
 
     private func installLocalMonitors() {
+        // Editing shortcuts inside any PasteFlow text field (see editingAction(for:))
+        localEditKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard let action = Self.editingAction(for: event),
+                  let responder = event.window?.firstResponder,
+                  responder is NSText else {
+                return event
+            }
+            return responder.tryToPerform(action, with: nil) ? nil : event
+        }
+
         // 0. Click on empty space inside the drawer commits & finishes inline Pinboard rename immediately!
         localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
             guard let self,

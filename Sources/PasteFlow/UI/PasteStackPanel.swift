@@ -180,6 +180,7 @@ struct PasteStackView: View {
             } else {
                 stackList(rows)
             }
+            stackFooter(count: rows.count)
         }
         .frame(width: PasteStackPanel.panelWidth)
         .fixedSize(horizontal: false, vertical: true)
@@ -299,6 +300,36 @@ struct PasteStackView: View {
         .padding(.top, 15)
         .padding(.bottom, 13)
         .background(WindowDragHandle())
+    }
+
+    // MARK: Footer Hint
+
+    @ViewBuilder
+    private func stackFooter(count: Int) -> some View {
+        if !appState.isAccessibilityTrusted {
+            Button {
+                _ = PasteEngine.isAccessibilityTrusted(prompt: true)
+                PasteEngine.openAccessibilitySettings()
+            } label: {
+                Label("Enable Accessibility to paste with ⌘V", systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .buttonStyle(.plain)
+            .foregroundColor(.orange)
+            .padding(.horizontal, 16)
+            .padding(.top, -4)
+            .padding(.bottom, 14)
+            // Pick up the permission as soon as it is granted in System Settings
+            .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
+                appState.refreshAccessibilityStatus()
+            }
+        } else if count > 0 {
+            Text("Press ⌘V in any app to paste the next item")
+                .font(.system(size: 11))
+                .foregroundColor(.secondary)
+                .padding(.top, -4)
+                .padding(.bottom, 14)
+        }
     }
 
     // MARK: Empty State
