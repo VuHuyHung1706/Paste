@@ -141,21 +141,10 @@ struct ClipboardCardView: View {
             appState.draggingCardIDs = ids
             // Real content for drops into other apps, plus a marker so the Paste Stack panel accepts it
             return ItemDragProvider.make(for: item, source: .drawerCard, plainText: appState.effectivePlainTextMode)
-        } preview: {
-            // The drag image is already a Paste Stack card, so dropping it into the Stack is a seamless hand-off.
-            StackDragPreview(items: dragPreviewItems, isDark: colorScheme == .dark)
         }
         .contextMenu {
             contextMenuItems
         }
-    }
-
-    /// The grabbed card first, then the rest of a multi-selection.
-    private var dragPreviewItems: [ClipboardItem] {
-        let sel = appState.selectedItemIDs
-        guard sel.count > 1, sel.contains(item.id) else { return [item] }
-        let others = sel.filter { $0 != item.id }.compactMap { id in appState.items.first(where: { $0.id == id }) }
-        return [item] + others
     }
 
     // MARK: - Header (Exact Paste 6.3.0: 52pt tall, trimmed 256px app icon filling full height flush on right!)
