@@ -55,9 +55,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func setupPasteStackPanel() {
-        let rootView = PasteStackView().environmentObject(appState)
+        // The panel is created after the view, so the height callback reaches it through a weak reference.
+        weak var panelRef: PasteStackPanel?
+        let rootView = PasteStackView(onHeightChange: { height in
+            panelRef?.fitContentHeight(height)
+        })
+        .environmentObject(appState)
         let hosting = NSHostingView(rootView: rootView)
+        // The panel sizes itself from the reported height; keep the hosting view from adding size constraints.
+        hosting.sizingOptions = []
         let panel = PasteStackPanel(contentView: hosting)
+        panelRef = panel
         panel.sharingType = appState.settings.showDuringScreenSharing ? .readOnly : .none
         self.pasteStackPanel = panel
     }

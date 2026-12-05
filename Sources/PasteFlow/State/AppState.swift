@@ -74,6 +74,8 @@ final class AppState: ObservableObject {
     // while internal drops onto Pinboards / "+" know the exact card(s) or Pinboard!)
     var draggingCardIDs: [UUID] = []
     var draggingPinboardID: UUID? = nil
+    /// True while an item is being dragged out of the Paste Stack panel (so the Stack ignores its own drags).
+    var draggingFromStack: Bool = false
 
     // Pause recording
     @Published var isPaused: Bool = false
@@ -280,6 +282,7 @@ final class AppState: ObservableObject {
             if !pastingItemIDs.isEmpty { pastingItemIDs.removeAll() }
             draggingCardIDs = []
             draggingPinboardID = nil
+            draggingFromStack = false
             let cmd = NSEvent.modifierFlags.contains(.command)
             if isCommandKeyHeld != cmd { isCommandKeyHeld = cmd }
             // Reset focus silently only if needed (avoid triggering competing animations during slide-in)
@@ -310,6 +313,7 @@ final class AppState: ObservableObject {
             isDrawerVisible = false
             draggingCardIDs = []
             draggingPinboardID = nil
+            draggingFromStack = false
             // Only mutate @Published properties if they actually changed — avoids triggering a SwiftUI re-render during slideOut!
             if activeSheet != nil { activeSheet = nil }
             if editingPinboardID != nil { editingPinboardID = nil }
@@ -339,12 +343,21 @@ final class AppState: ObservableObject {
     }
 
     func addToPasteStack(_ item: ClipboardItem) {
-        pasteStackItemIDs.append(item.id)
+        addToPasteStack(ids: [item.id])
+    }
+
+    /// Appends items (in the given order) to the Paste Stack and opens the Stack panel if needed.
+    func addToPasteStack(ids: [UUID]) {
+        let valid = ids.filter { id in items.contains(where: { $0.id == id }) }
+        guard !valid.isEmpty else { return }
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+            pasteStackItemIDs.append(contentsOf: valid)
+        }
         if !isPasteStackActive {
             isPasteStackActive = true
             onPasteStackVisibilityChanged?(true)
         }
-        showToast("Added to Paste Stack")
+        showToast(valid.count == 1 ? "Added to Paste Stack" : "Added \(valid.count) items to Paste Stack")
     }
 
     func pasteNextFromStack() {

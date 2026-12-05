@@ -137,41 +137,13 @@ struct ClipboardCardView: View {
                 ? appState.selectedItemIDs
                 : [item.id]
             appState.draggingPinboardID = nil
+            appState.draggingFromStack = false
             appState.draggingCardIDs = ids
-            return makeExternalDragProvider()
+            // Real content for drops into other apps, plus a marker so the Paste Stack panel accepts it
+            return ItemDragProvider.make(for: item, source: .drawerCard, plainText: appState.effectivePlainTextMode)
         }
         .contextMenu {
             contextMenuItems
-        }
-    }
-
-    /// Creates a real macOS NSItemProvider so dragging cards OUT of PasteFlow into Finder, Chrome,
-    /// Notes, Slack, Discord, or Figma drops the real image/file/URL/text (never a raw UUID string!).
-    private func makeExternalDragProvider() -> NSItemProvider {
-        switch item.type {
-        case .image:
-            if let fn = item.imageFileName {
-                let url = StorageManager.shared.assetsDirectory.appendingPathComponent(fn)
-                if let provider = NSItemProvider(contentsOf: url) {
-                    return provider
-                }
-            }
-            return NSItemProvider(object: (item.text ?? "") as NSString)
-        case .file:
-            if let first = item.filePaths?.first {
-                let url = URL(fileURLWithPath: first)
-                return NSItemProvider(object: url as NSURL)
-            }
-            return NSItemProvider(object: (item.text ?? "") as NSString)
-        case .link:
-            if let raw = item.text, let url = URL(string: raw) {
-                return NSItemProvider(object: url as NSURL)
-            }
-            return NSItemProvider(object: (item.text ?? "") as NSString)
-        case .color:
-            return NSItemProvider(object: (item.colorHex ?? item.text ?? "") as NSString)
-        case .text:
-            return NSItemProvider(object: (item.text ?? "") as NSString)
         }
     }
 
@@ -559,7 +531,10 @@ struct ClipboardCardView: View {
         Divider()
 
         Button("Add to Paste Stack") {
-            appState.addToPasteStack(item)
+            let ids = (appState.selectedItemIDs.contains(item.id) && appState.selectedItemIDs.count > 1)
+                ? appState.selectedItemIDs
+                : [item.id]
+            appState.addToPasteStack(ids: ids)
         }
 
         Menu("Pin to") {
