@@ -74,6 +74,8 @@ final class AppState: ObservableObject {
     // while internal drops onto Pinboards / "+" know the exact card(s) or Pinboard!)
     var draggingCardIDs: [UUID] = []
     var draggingPinboardID: UUID? = nil
+    /// True while an item is being dragged out of the Paste Stack panel (so the Stack ignores its own drags).
+    var draggingFromStack: Bool = false
 
     // Pause recording
     @Published var isPaused: Bool = false
@@ -280,6 +282,7 @@ final class AppState: ObservableObject {
             if !pastingItemIDs.isEmpty { pastingItemIDs.removeAll() }
             draggingCardIDs = []
             draggingPinboardID = nil
+            draggingFromStack = false
             let cmd = NSEvent.modifierFlags.contains(.command)
             if isCommandKeyHeld != cmd { isCommandKeyHeld = cmd }
             // Reset focus silently only if needed (avoid triggering competing animations during slide-in)
@@ -310,6 +313,7 @@ final class AppState: ObservableObject {
             isDrawerVisible = false
             draggingCardIDs = []
             draggingPinboardID = nil
+            draggingFromStack = false
             // Only mutate @Published properties if they actually changed — avoids triggering a SwiftUI re-render during slideOut!
             if activeSheet != nil { activeSheet = nil }
             if editingPinboardID != nil { editingPinboardID = nil }
@@ -335,16 +339,48 @@ final class AppState: ObservableObject {
 
     func togglePasteStack() {
         isPasteStackActive.toggle()
+        if isPasteStackActive { refreshAccessibilityStatus() }
         onPasteStackVisibilityChanged?(isPasteStackActive)
     }
 
+    /// Used by the ⌘V shortcut while the Stack is open: takes the next item off the Stack
+    /// (respecting FIFO / LIFO) and puts it on the clipboard. Returns false if the Stack was empty.
+    @discardableResult
+    func preparePasteNextFromStack() -> Bool {
+        while !pasteStackItemIDs.isEmpty {
+            let targetID = pasteStackOrder == .fifo ? pasteStackItemIDs[0] : pasteStackItemIDs[pasteStackItemIDs.count - 1]
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                if pasteStackOrder == .fifo {
+                    _ = pasteStackItemIDs.removeFirst()
+                } else {
+                    _ = pasteStackItemIDs.removeLast()
+                }
+            }
+            guard let item = items.first(where: { $0.id == targetID }) else { continue }
+            PasteEngine.shared.copyToPasteboard(items: [item], asPlainText: effectivePlainTextMode, monitor: monitor)
+            SoundManager.shared.playPaste(enabled: settings.soundEffectsEnabled)
+            bumpItemsToTop([item], animated: false)
+            return true
+        }
+        return false
+    }
+
     func addToPasteStack(_ item: ClipboardItem) {
-        pasteStackItemIDs.append(item.id)
+        addToPasteStack(ids: [item.id])
+    }
+
+    /// Appends items (in the given order) to the Paste Stack and opens the Stack panel if needed.
+    func addToPasteStack(ids: [UUID]) {
+        let valid = ids.filter { id in items.contains(where: { $0.id == id }) }
+        guard !valid.isEmpty else { return }
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+            pasteStackItemIDs.append(contentsOf: valid)
+        }
         if !isPasteStackActive {
             isPasteStackActive = true
             onPasteStackVisibilityChanged?(true)
         }
-        showToast("Added to Paste Stack")
+        showToast(valid.count == 1 ? "Added to Paste Stack" : "Added \(valid.count) items to Paste Stack")
     }
 
     func pasteNextFromStack() {
@@ -587,9 +623,15 @@ final class AppState: ObservableObject {
 
     func updateItemText(id: UUID, newText: String, newTitle: String?, rtfData: Data? = nil) {
         guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
+        let textChanged = items[idx].text != newText
         items[idx].text = newText
         items[idx].rtfData = rtfData
         items[idx].htmlString = nil
+        if textChanged {
+            // Same fingerprint formula as ClipboardMonitor: copying the ORIGINAL text again now creates
+            // a fresh item instead of merging into (and pasting) this edited one.
+            items[idx].contentHash = StorageManager.shared.sha256("text:" + newText)
+        }
         if let t = newTitle?.trimmingCharacters(in: .whitespacesAndNewlines) {
             items[idx].customTitle = t.isEmpty ? nil : t
         }

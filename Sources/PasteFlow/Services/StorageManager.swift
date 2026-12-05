@@ -7,6 +7,32 @@ struct PersistedStore: Codable {
     var items: [ClipboardItem]
     var pinboards: [Pinboard]
     var settings: AppSettings
+
+    init(items: [ClipboardItem], pinboards: [Pinboard], settings: AppSettings) {
+        self.items = items
+        self.pinboards = pinboards
+        self.settings = settings
+    }
+
+    /// Lenient decoding: one unreadable item or pinboard is skipped instead of discarding the whole store.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        items = (try? c.decode([Lossy<ClipboardItem>].self, forKey: .items))?.compactMap(\.value) ?? []
+        pinboards = (try? c.decode([Lossy<Pinboard>].self, forKey: .pinboards))?.compactMap(\.value) ?? []
+        settings = (try? c.decodeIfPresent(AppSettings.self, forKey: .settings)) ?? AppSettings()
+    }
+}
+
+private enum StoreLoadIssue: Error {
+    case skippedEntries(items: Int, pinboards: Int)
+}
+
+/// Decodes a value if possible, otherwise yields nil without failing the surrounding array.
+private struct Lossy<T: Decodable>: Decodable {
+    let value: T?
+    init(from decoder: Decoder) throws {
+        value = try? T(from: decoder)
+    }
 }
 
 final class StorageManager {
@@ -42,10 +68,42 @@ final class StorageManager {
         }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        if let decoded = try? decoder.decode(PersistedStore.self, from: data) {
-            return decoded
+        do {
+            let store = try decoder.decode(PersistedStore.self, from: data)
+            // If some entries had to be skipped, keep the original file so nothing is silently lost.
+            if let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                let rawItems = (raw["items"] as? [Any])?.count ?? 0
+                let rawBoards = (raw["pinboards"] as? [Any])?.count ?? 0
+                if store.items.count < rawItems || store.pinboards.count < rawBoards {
+                    backUpUnreadableStore(reason: StoreLoadIssue.skippedEntries(
+                        items: rawItems - store.items.count,
+                        pinboards: rawBoards - store.pinboards.count
+                    ))
+                }
+            }
+            return store
+        } catch {
+            // Never let the next save overwrite data we could not read: keep a copy next to the store first.
+            backUpUnreadableStore(reason: error)
+            return makeDefaultStore()
         }
-        return makeDefaultStore()
+    }
+
+    private func backUpUnreadableStore(reason: Error) {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let backupURL = baseDirectory.appendingPathComponent("store.broken-\(formatter.string(from: Date())).json")
+        do {
+            try FileManager.default.copyItem(at: storeFileURL, to: backupURL)
+            NSLog("PasteFlow: could not read store.json (%@). Backed it up to %@", String(describing: reason), backupURL.path)
+        } catch {
+            NSLog("PasteFlow: could not read store.json (%@) and backup failed: %@", String(describing: reason), String(describing: error))
+        }
+    }
+
+    /// Blocks until every queued save has been written (used when the app quits).
+    func flushPendingSaves() {
+        saveQueue.sync {}
     }
 
     func saveStore(_ store: PersistedStore) {

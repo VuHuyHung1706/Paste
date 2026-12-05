@@ -398,3 +398,45 @@ enum KeyCodeMapper {
         return carbon
     }
 }
+
+// MARK: - Tolerant Decoding
+// Fields that have a sensible default may be missing (older store files, or fields added later),
+// so a schema change never makes the saved history unreadable.
+
+extension ClipboardItem {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let now = Date()
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        type = try c.decode(ClipboardItemType.self, forKey: .type)
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? now
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? createdAt
+        customTitle = try c.decodeIfPresent(String.self, forKey: .customTitle)
+        text = try c.decodeIfPresent(String.self, forKey: .text)
+        rtfData = try c.decodeIfPresent(Data.self, forKey: .rtfData)
+        htmlString = try c.decodeIfPresent(String.self, forKey: .htmlString)
+        imageFileName = try c.decodeIfPresent(String.self, forKey: .imageFileName)
+        imageWidth = try c.decodeIfPresent(Int.self, forKey: .imageWidth)
+        imageHeight = try c.decodeIfPresent(Int.self, forKey: .imageHeight)
+        imageByteSize = try c.decodeIfPresent(Int.self, forKey: .imageByteSize)
+        filePaths = try c.decodeIfPresent([String].self, forKey: .filePaths)
+        colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex)
+        linkMetadata = try? c.decodeIfPresent(LinkMetadata.self, forKey: .linkMetadata)
+        sourceAppName = try c.decodeIfPresent(String.self, forKey: .sourceAppName)
+        sourceAppBundleID = try c.decodeIfPresent(String.self, forKey: .sourceAppBundleID)
+        headerColorHex = try c.decodeIfPresent(String.self, forKey: .headerColorHex)
+        pinboardIDs = try c.decodeIfPresent([UUID].self, forKey: .pinboardIDs) ?? []
+        inHistory = try c.decodeIfPresent(Bool.self, forKey: .inHistory) ?? true
+        contentHash = try c.decodeIfPresent(String.self, forKey: .contentHash) ?? "legacy:\(id.uuidString)"
+    }
+}
+
+extension Pinboard {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Untitled"
+        color = (try? c.decodeIfPresent(PinboardColor.self, forKey: .color)) ?? .blue
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+    }
+}
